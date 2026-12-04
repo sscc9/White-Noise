@@ -984,13 +984,13 @@ fun SleepNoiseScreen(
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "暗示与校准声道主音量",
+                                                    text = "双脑节拍与提示音强度",
                                                     color = Color.White,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium
                                                 )
                                                 Text(
-                                                    text = "调至清醒时刚好能在耳中听到的细微级别",
+                                                    text = "控制全主题双耳差频载波与触发音比例（建议 40%~60% 融入底噪）",
                                                     color = Color.White.copy(alpha = 0.5f),
                                                     fontSize = 11.sp
                                                 )
@@ -1022,7 +1022,7 @@ fun SleepNoiseScreen(
                                                     SleepNoiseManager.setPlayingMode("BINAURAL")
                                                     SleepNoiseManager.setBinauralThemeId(6)
                                                     // Directly skip to alarm A playback to hear prompt
-                                                    SleepNoiseManager.setBinauralElapsedSeconds(binauralAlarmTimeA.toDouble() * 3600.0 + 1.0)
+                                                    SleepNoiseManager.setBinauralElapsedSeconds(binauralAlarmTimeA.toDouble() * 3600.0 + 15.0)
                                                     SleepNoiseManager.setPlaying(true)
                                                     onSendAction(SleepNoiseService.ACTION_PLAY)
 
@@ -1435,8 +1435,9 @@ fun getBinauralDiffHz(
         2 -> {
             when {
                 elapsedSeconds < 480.0 -> lerp(9.0, 5.0, elapsedSeconds / 480.0)
+                elapsedSeconds < 720.0 -> lerp(5.0, 4.5, (elapsedSeconds - 480.0) / 240.0)
                 elapsedSeconds < 2400.0 -> 4.5
-                else -> lerp(4.5, 7.0, (elapsedSeconds - 2400.0) / 300.0)
+                else -> lerp(4.5, 7.0, ((elapsedSeconds - 2400.0) / 300.0).coerceIn(0.0, 1.0))
             }
         }
         3 -> 6.0

@@ -107,7 +107,8 @@ object SleepNoiseManager {
     private val _binauralSeparationPromptEnabled = MutableStateFlow(true)
     val binauralSeparationPromptEnabled: StateFlow<Boolean> = _binauralSeparationPromptEnabled.asStateFlow()
 
-    private val _binauralCalibrationVolume = MutableStateFlow(0.25f)
+    // 0.50f = balanced studio default (0.9x carrier/prompt gain, gentle REM peak)
+    private val _binauralCalibrationVolume = MutableStateFlow(0.50f)
     val binauralCalibrationVolume: StateFlow<Float> = _binauralCalibrationVolume.asStateFlow()
 
     private val _binauralAlarmTimeA = MutableStateFlow(4.5f) // hours

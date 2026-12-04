@@ -68,6 +68,15 @@
 
 ---
 
+
+### GitHub Actions 云端自动编译 APK
+项目已内置 `.github/workflows/build-apk.yml`（适配 AGP 9.1.1 + Gradle 9.3.1 + Android SDK 36.1）：
+1. 将代码推送到 GitHub 仓库的 `main` 分支（或在仓库 **Actions -> Build Android APK** 页面点击 **Run workflow**）。
+2. 构建完成后，在当次运行页面底部的 **Artifacts** 区域即可直接下载已签名的安装包 `DeepSleep-WhiteNoise-v1.1.0-APK`。
+3. 若推送 `v*` 标签（如 `git tag v1.1.0 && git push origin v1.1.0`），工作流会自动发布 GitHub Release 并附上 APK。
+
+---
+
 ## 📄 许可证
 
 本项目采用 [MIT License](LICENSE) 开源许可证。

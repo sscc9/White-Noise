@@ -296,8 +296,8 @@ class SleepNoiseService : Service() {
                         val themeId = SleepNoiseManager.binauralThemeId.value
                         val managerElapsed = SleepNoiseManager.binauralElapsedSeconds.value
                         
-                        // If the manager's elapsed time changes significantly (e.g. user manually seeks, resets, or triggers a change)
-                        if (Math.abs(managerElapsed - localElapsedSeconds) > 1.5) {
+                        // Sync when user manually seeks, resets, or triggers Theme 6 calibration preview
+                        if (kotlin.math.abs(managerElapsed - localElapsedSeconds) > 1.5) {
                             localElapsedSeconds = managerElapsed
                         }
                         
@@ -321,22 +321,14 @@ class SleepNoiseService : Service() {
                             var sampleL = binauralSynthesizer.outL
                             var sampleR = binauralSynthesizer.outR
 
-                            // Apply soft clipping (tanh) to double-brain paths before limiting
-                            sampleL = kotlin.math.tanh(sampleL)
-                            sampleR = kotlin.math.tanh(sampleR)
-
-                            // Apply master fade in float domain
+                            // Apply master fade in linear float domain without destructive tanh odd-harmonic distortion
                             if (currentMasterFade < targetMasterFade) {
                                 currentMasterFade = (currentMasterFade + fadeStep).coerceAtMost(targetMasterFade)
                             } else if (currentMasterFade > targetMasterFade) {
                                 currentMasterFade = (currentMasterFade - fadeStep).coerceAtLeast(targetMasterFade)
                             }
-                            sampleL *= currentMasterFade
-                            sampleR *= currentMasterFade
-
-                            // Explicitly limit to [-1f, 1f] to prevent integer wrap-around (crackling/嚓)
-                            sampleL = sampleL.coerceIn(-1f, 1f)
-                            sampleR = sampleR.coerceIn(-1f, 1f)
+                            sampleL = (sampleL * currentMasterFade).coerceIn(-1f, 1f)
+                            sampleR = (sampleR * currentMasterFade).coerceIn(-1f, 1f)
 
                             buffer[2 * i] = (sampleL * 32767f).toInt().toShort()
                             buffer[2 * i + 1] = (sampleR * 32767f).toInt().toShort()
@@ -356,7 +348,6 @@ class SleepNoiseService : Service() {
                                     mixedSample += synthesizer.nextSample(type) * vol
                                 }
                             }
-                            // Apply master fade in float domain
                             if (currentMasterFade < targetMasterFade) {
                                 currentMasterFade = (currentMasterFade + fadeStep).coerceAtMost(targetMasterFade)
                             } else if (currentMasterFade > targetMasterFade) {

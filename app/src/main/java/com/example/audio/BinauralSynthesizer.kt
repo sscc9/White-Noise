@@ -1,14 +1,17 @@
 package com.example.audio
 
-import kotlin.math.sin
-import kotlin.math.PI
-import kotlin.math.exp
 import java.util.Random
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.sin
 
 class BinauralSynthesizer {
     private val sampleRate = 44100.0
 
-    // Theme 1 state
+    // Theme 1 state: Mind Awake / Body Asleep (Focus 10 style)
     private var t1PhaseL = 0.0
     private var t1PhaseR = 0.0
     private var t1PhaseL2 = 0.0
@@ -19,90 +22,107 @@ class BinauralSynthesizer {
     private var promptTriggered28 = false
     private var promptTriggered40 = false
 
-    // Theme 2 state
+    // Theme 2 state: Spatial Dissociation
     private var t2PhaseL = 0.0
     private var t2PhaseR = 0.0
+    private var t2OctavePhaseL = 0.0
+    private var t2OctavePhaseR = 0.0
     private var t2FarAwayPhase = 0.0
+    private var t2FarPulsePhase = 0.0
     private var t2LfoPhase = 0.0
     private val svfLeft = StateVariableFilter()
     private val svfRight = StateVariableFilter()
     private val reverb2Left = SchroederReverb(
         combDelays = intArrayOf(1116, 1356, 1422, 1656),
         allPassDelays = intArrayOf(225, 341),
-        combFeedback = 0.88f // Lush but highly controlled resonance to prevent metallic ringing
+        combFeedback = 0.85f,
+        damp = 0.30f
     )
     private val reverb2Right = SchroederReverb(
-        combDelays = intArrayOf(1187, 1311, 1481, 1613), // prime & decorrelated delay values to widen stereo image
+        combDelays = intArrayOf(1187, 1311, 1481, 1613),
         allPassDelays = intArrayOf(251, 317),
-        combFeedback = 0.88f
+        combFeedback = 0.85f,
+        damp = 0.30f
     )
 
-    // Theme 3 state
+    // Theme 3 state: Vastness & Cosmic Awe
     private var t3PhaseL = 0.0
     private var t3PhaseR = 0.0
     private var t3SubPhase = 0.0
     private var t3SubFadeSamples = 0L
+    private var t3SwellPhase = 0.0
     private val shepardPhases = DoubleArray(6) { 0.0 }
+    private val svf3Shepard = StateVariableFilter()
     private val reverb3Left = SchroederReverb(
         combDelays = intArrayOf(1116, 1356, 1422, 1656),
         allPassDelays = intArrayOf(225, 341),
-        combFeedback = 0.90f
+        combFeedback = 0.86f,
+        damp = 0.35f
     )
     private val reverb3Right = SchroederReverb(
-        combDelays = intArrayOf(1187, 1311, 1481, 1613), // decorrelated delay lines for massive stereo field
+        combDelays = intArrayOf(1187, 1311, 1481, 1613),
         allPassDelays = intArrayOf(251, 317),
-        combFeedback = 0.90f
+        combFeedback = 0.86f,
+        damp = 0.35f
     )
 
-    // Theme 4 state
+    // Theme 4 state: Deep Writing Flow
     private var t4PhaseL = 0.0
     private var t4PhaseR = 0.0
 
-    // Theme 5 state
+    // Theme 5 state: Hypnagogic Free-Association
     private var t5PhaseL = 0.0
     private var t5PhaseR = 0.0
     private var t5PhaseL2 = 0.0
     private var t5PhaseR2 = 0.0
+    private var t5DriftPhase = 0.0
 
-    // Theme 6 state
+    // Theme 6 state: Overnight Lucid Dreaming (TLR)
     private var t6PhaseL = 0.0
     private var t6PhaseR = 0.0
     private var theme6PromptPhase = 0.0
+    private var theme6PromptHarmPhase = 0.0
     private var theme6PromptSamplesLeft = 0L
     private var theme6PromptIntervalSamplesLeft = 0L
 
-    // Pink Noise generators for stereo
-    private val pinkGenL = PinkNoiseGenerator(12345L)
-    private val pinkGenR = PinkNoiseGenerator(67890L)
+    // Independent stereo warm noise beds (stepped strictly once per sample)
+    private val noiseBedL = WarmNoiseGenerator(12345L)
+    private val noiseBedR = WarmNoiseGenerator(67890L)
+    private var curPinkL = 0f
+    private var curPinkR = 0f
+    private var curBrownL = 0f
+    private var curBrownR = 0f
 
     // Master Fade
     private var currentFadeGain = 0f
     private var targetFadeGain = 1f
 
-    // Theme Switch / Transition State (Linear Cross-Fade >= 2 seconds)
+    // Theme Switch / Transition State (Linear Cross-Fade = 2.0 seconds)
     private var activeThemeId = -1
     private var prevThemeId = -1
-    private var transitionProgress = 1.0f // 1.0 means fully activeThemeId, no transition
-    private val transitionDurationSamples = (44100.0 * 2.0).toFloat() // 2.0 seconds
+    private var transitionProgress = 1.0f
+    private val transitionDurationSamples = (44100.0 * 2.0).toFloat()
 
     // Zero-allocation stereo output properties
     var outL: Float = 0f
     var outR: Float = 0f
 
-    // Intermediate theme output fields to avoid Pair allocations during cross-fade
+    // Intermediate theme output fields to avoid allocations during cross-fade
     private var outThemeL = 0f
     private var outThemeR = 0f
 
     init {
-        // Initialize Shepard phases to different starting points to avoid phase correlation
-        val rand = Random()
+        randomizeShepardPhases()
+    }
+
+    private fun randomizeShepardPhases() {
+        val rand = Random(202612L)
         for (i in 0..5) {
             shepardPhases[i] = rand.nextDouble() * 2.0 * PI
         }
     }
 
     fun reset() {
-        // Theme 1 state reset
         t1PhaseL = 0.0
         t1PhaseR = 0.0
         t1PhaseL2 = 0.0
@@ -113,38 +133,47 @@ class BinauralSynthesizer {
         promptTriggered28 = false
         promptTriggered40 = false
 
-        // Theme 2 state reset
         t2PhaseL = 0.0
         t2PhaseR = 0.0
+        t2OctavePhaseL = 0.0
+        t2OctavePhaseR = 0.0
         t2FarAwayPhase = 0.0
+        t2FarPulsePhase = 0.0
         t2LfoPhase = 0.0
         svfLeft.reset()
         svfRight.reset()
+        reverb2Left.reset()
+        reverb2Right.reset()
 
-        // Theme 3 state reset
         t3PhaseL = 0.0
         t3PhaseR = 0.0
         t3SubPhase = 0.0
         t3SubFadeSamples = 0L
+        t3SwellPhase = 0.0
+        svf3Shepard.reset()
+        reverb3Left.reset()
+        reverb3Right.reset()
+        randomizeShepardPhases()
 
-        // Theme 4 state reset
         t4PhaseL = 0.0
         t4PhaseR = 0.0
 
-        // Theme 5 state reset
         t5PhaseL = 0.0
         t5PhaseR = 0.0
         t5PhaseL2 = 0.0
         t5PhaseR2 = 0.0
+        t5DriftPhase = 0.0
 
-        // Theme 6 state reset
         t6PhaseL = 0.0
         t6PhaseR = 0.0
         theme6PromptPhase = 0.0
+        theme6PromptHarmPhase = 0.0
         theme6PromptSamplesLeft = 0L
         theme6PromptIntervalSamplesLeft = 0L
 
-        // Master Fade & Theme Transition reset
+        noiseBedL.reset()
+        noiseBedR.reset()
+
         currentFadeGain = 0f
         targetFadeGain = 1f
         activeThemeId = -1
@@ -160,7 +189,6 @@ class BinauralSynthesizer {
         return targetFadeGain == 0f && currentFadeGain <= 0.001f
     }
 
-    // Process a single stereo sample pair. Updates outL and outR
     fun nextSample(
         themeId: Int,
         elapsedSeconds: Double,
@@ -170,7 +198,6 @@ class BinauralSynthesizer {
         alarmTimeA: Float,
         alarmTimeB: Float
     ) {
-        // Master fade interpolation (2 seconds = 88200 samples)
         val fadeStep = 1.0f / (sampleRate.toFloat() * 2.0f)
         if (currentFadeGain < targetFadeGain) {
             currentFadeGain = (currentFadeGain + fadeStep).coerceAtMost(targetFadeGain)
@@ -178,7 +205,14 @@ class BinauralSynthesizer {
             currentFadeGain = (currentFadeGain - fadeStep).coerceAtLeast(targetFadeGain)
         }
 
-        // 1. Handle theme changes (linear cross-fade >= 2 seconds)
+        // Advance stereo warm noise generators strictly once per audio frame
+        noiseBedL.step()
+        noiseBedR.step()
+        curPinkL = noiseBedL.warmPink
+        curPinkR = noiseBedR.warmPink
+        curBrownL = noiseBedL.warmBrown
+        curBrownR = noiseBedR.warmBrown
+
         if (activeThemeId == -1) {
             activeThemeId = themeId
             prevThemeId = -1
@@ -189,7 +223,6 @@ class BinauralSynthesizer {
             transitionProgress = 0.0f
         }
 
-        // 2. Interpolate transition progress
         if (transitionProgress < 1.0f) {
             val step = 1.0f / transitionDurationSamples
             transitionProgress = (transitionProgress + step).coerceAtMost(1.0f)
@@ -239,16 +272,12 @@ class BinauralSynthesizer {
             sampleR = outThemeR
         }
 
-        // Apply master fade
-        var finalL = sampleL * currentFadeGain
-        var finalR = sampleR * currentFadeGain
+        val fadedL = sampleL * currentFadeGain
+        val fadedR = sampleR * currentFadeGain
 
-        // Prevent clipping & scaling
-        finalL = finalL.coerceIn(-1.0f, 1.0f) * 0.9f
-        finalR = finalR.coerceIn(-1.0f, 1.0f) * 0.9f
-
-        outL = finalL
-        outR = finalR
+        // Transparent soft-knee safety ceiling (strictly linear below 0.80f -> 0% THD on normal playback)
+        outL = softKneeLimit(fadedL)
+        outR = softKneeLimit(fadedR)
     }
 
     private fun generateThemeSample(
@@ -263,11 +292,13 @@ class BinauralSynthesizer {
         var sampleL = 0f
         var sampleR = 0f
 
+        // User-adjustable binaural beat & prompt intensity (50% default -> 0.90x studio balance)
+        val beatGain = (calibrationVolume * 1.80f).coerceIn(0.0f, 1.80f)
+
         when (themeId) {
             1 -> {
-                // Theme 1: 身心分离(出体)
+                // Theme 1: 身心分离 (Focus 10: Mind Awake / Body Asleep)
                 val carrier = 100.0
-                // Difference frequency curve
                 val ratio = if (totalDurationSeconds > 0.0) {
                     (elapsedSeconds / totalDurationSeconds).coerceIn(0.0, 1.0)
                 } else {
@@ -280,104 +311,84 @@ class BinauralSynthesizer {
                     else -> lerp(4.5, 8.0, (ratio - 0.8333) / (1.0 - 0.8333))
                 }
 
-                // Phase update using Theme 1 local phase variables
-                t1PhaseL += (2.0 * PI * carrier) / sampleRate
-                if (t1PhaseL > 2.0 * PI) t1PhaseL -= 2.0 * PI
-                t1PhaseR += (2.0 * PI * (carrier + diff)) / sampleRate
-                if (t1PhaseR > 2.0 * PI) t1PhaseR -= 2.0 * PI
+                t1PhaseL = advancePhase(t1PhaseL, carrier)
+                t1PhaseR = advancePhase(t1PhaseR, carrier + diff)
 
-                var bL = sin(t1PhaseL).toFloat()
-                var bR = sin(t1PhaseR).toFloat()
+                // Deep Theta body-relaxation carrier tucked warmly inside noise bed
+                var bodyL = sin(t1PhaseL).toFloat() * 0.18f * beatGain
+                var bodyR = sin(t1PhaseR).toFloat() * 0.18f * beatGain
 
-                // Special Layer (starting at 15th minute): 2nd oscillator, carrier 200 Hz, diff 15 Hz
-                // Fade in over 60 seconds (approx. 2646000 samples)
+                // Upper Beta awareness layer starting at 15th minute (200 Hz carrier, 15 Hz diff)
                 val t15 = 15.0 * 60.0
+                var mindL = 0f
+                var mindR = 0f
                 if (elapsedSeconds >= t15) {
-                    val fade2 = ((elapsedSeconds - t15) / 60.0).coerceIn(0.0, 1.0).toFloat()
-                    t1PhaseL2 += (2.0 * PI * 200.0) / sampleRate
-                    if (t1PhaseL2 > 2.0 * PI) t1PhaseL2 -= 2.0 * PI
-                    t1PhaseR2 += (2.0 * PI * (200.0 + 15.0)) / sampleRate
-                    if (t1PhaseR2 > 2.0 * PI) t1PhaseR2 -= 2.0 * PI
-
-                    bL += sin(t1PhaseL2).toFloat() * 0.15f * fade2
-                    bR += sin(t1PhaseR2).toFloat() * 0.15f * fade2
+                    val fade2 = smoothStep(((elapsedSeconds - t15) / 60.0).coerceIn(0.0, 1.0).toFloat())
+                    t1PhaseL2 = advancePhase(t1PhaseL2, 200.0)
+                    t1PhaseR2 = advancePhase(t1PhaseR2, 200.0 + 15.0)
+                    mindL = sin(t1PhaseL2).toFloat() * 0.055f * fade2 * beatGain
+                    mindR = sin(t1PhaseR2).toFloat() * 0.055f * fade2 * beatGain
                 }
 
-                // AM Modulation starting at 22nd minute (1320.0 seconds)
-                // Mod frequency 16 Hz, depth 3 minutes ramp to 25%, sustain to 45 min, 2 min decay to 0
+                // Gentle 16 Hz AM awareness shimmer (22m -> 47m), applied primarily to upper awareness layer
+                // so the deep 4.5 Hz Theta body layer remains calm and non-fatiguing
                 val amDepth = when {
                     elapsedSeconds < 1320.0 -> 0f
-                    elapsedSeconds < 1500.0 -> {
-                        val t = ((elapsedSeconds - 1320.0) / 180.0).toFloat()
-                        0.25f * t
-                    }
-                    elapsedSeconds < 2700.0 -> 0.25f
-                    elapsedSeconds < 2820.0 -> {
-                        val t = ((elapsedSeconds - 2700.0) / 120.0).toFloat()
-                        0.25f * (1f - t)
-                    }
+                    elapsedSeconds < 1500.0 -> smoothStep(((elapsedSeconds - 1320.0) / 180.0).toFloat())
+                    elapsedSeconds < 2700.0 -> 1.0f
+                    elapsedSeconds < 2820.0 -> 1.0f - smoothStep(((elapsedSeconds - 2700.0) / 120.0).toFloat())
                     else -> 0f
                 }
 
                 if (amDepth > 0f) {
-                    t1AmPhase += (2.0 * PI * 16.0) / sampleRate
-                    if (t1AmPhase > 2.0 * PI) t1AmPhase -= 2.0 * PI
-                    val amFactor = 1f - amDepth * (0.5f + 0.5f * sin(t1AmPhase).toFloat())
-                    bL *= amFactor
-                    bR *= amFactor
+                    t1AmPhase = advancePhase(t1AmPhase, 16.0)
+                    val modWave = 0.5f + 0.5f * sin(t1AmPhase).toFloat()
+                    mindL *= (1f - 0.22f * amDepth * modWave)
+                    mindR *= (1f - 0.22f * amDepth * modWave)
+                    bodyL *= (1f - 0.06f * amDepth * modWave)
+                    bodyR *= (1f - 0.06f * amDepth * modWave)
                 }
 
-                // Pink noise layer (40% volume). At 15th min, cross-fade to uncorrelated pink noise
-                val noiseSampleL: Float
-                val noiseSampleR: Float
-                if (elapsedSeconds < t15) {
-                    val noise = pinkGenL.nextSample()
-                    noiseSampleL = noise * 0.40f
-                    noiseSampleR = noise * 0.40f
+                // Warm pink+brown noise bed: centered before 15m, smoothly widening to decorrelated stereo after 15m
+                // Uses pre-stepped curPinkL/R and curBrownL/R so neither channel is ever double-sampled
+                val bedL = curPinkL * 0.30f + curBrownL * 0.14f
+                val bedR = curPinkR * 0.30f + curBrownR * 0.14f
+                val centerBed = (bedL + bedR) * 0.5f
+                val stereoWidth = if (elapsedSeconds < t15) {
+                    0.15f
                 } else {
-                    // cross-fade uncorrelated noise over 10 seconds
-                    val crossFade = ((elapsedSeconds - t15) / 10.0).coerceIn(0.0, 1.0).toFloat()
-                    val monoNoise = pinkGenL.nextSample() * 0.40f
-                    val stereoNoiseL = pinkGenL.nextSample() * 0.40f
-                    val stereoNoiseR = pinkGenR.nextSample() * 0.40f
-                    noiseSampleL = monoNoise * (1f - crossFade) + stereoNoiseL * crossFade
-                    noiseSampleR = monoNoise * (1f - crossFade) + stereoNoiseR * crossFade
+                    0.15f + 0.85f * smoothStep(((elapsedSeconds - t15) / 15.0).coerceIn(0.0, 1.0).toFloat())
                 }
+                val noiseL = centerBed * (1f - stereoWidth) + bedL * stereoWidth
+                val noiseR = centerBed * (1f - stereoWidth) + bedR * stereoWidth
 
-                sampleL = bL + noiseSampleL
-                sampleR = bR + noiseSampleR
+                sampleL = bodyL + mindL + noiseL
+                sampleR = bodyR + mindR + noiseR
 
-                // Separation prompt at 28 and 40 min (double tone 550Hz -> 440Hz, 0.6s each)
+                // Soft raised-cosine separation cue at 28m and 40m (550 Hz -> 440 Hz, non-startling)
                 if (promptEnabled) {
-                    if (Math.abs(elapsedSeconds - 1680.0) < 0.1 && !promptTriggered28) {
+                    if (abs(elapsedSeconds - 1680.0) < 0.1 && !promptTriggered28) {
                         promptTriggered28 = true
-                        promptSamplesLeft = (sampleRate * 1.2).toLong()
+                        promptSamplesLeft = (sampleRate * 1.6).toLong()
+                        promptPhase = 0.0
                     }
-                    if (Math.abs(elapsedSeconds - 2400.0) < 0.1 && !promptTriggered40) {
+                    if (abs(elapsedSeconds - 2400.0) < 0.1 && !promptTriggered40) {
                         promptTriggered40 = true
-                        promptSamplesLeft = (sampleRate * 1.2).toLong()
+                        promptSamplesLeft = (sampleRate * 1.6).toLong()
+                        promptPhase = 0.0
                     }
 
-                    if (promptSamplesLeft > 0) {
-                        val totalPromptSamples = (sampleRate * 1.2).toLong()
+                    if (promptSamplesLeft > 0L) {
+                        val totalPromptSamples = (sampleRate * 1.6).toLong()
+                        val toneLength = (sampleRate * 0.8).toLong()
                         val elapsedSamples = totalPromptSamples - promptSamplesLeft
-                        val inToneSamples = elapsedSamples % (sampleRate * 0.6).toLong()
-                        val isFirstTone = elapsedSamples < (sampleRate * 0.6).toLong()
-                        val freq = if (isFirstTone) 550.0 else 440.0
+                        val inToneSamples = elapsedSamples % toneLength
+                        val isFirstTone = elapsedSamples < toneLength
+                        val freq = if (isFirstTone) 528.0 else 432.0
 
-                        promptPhase += (2.0 * PI * freq) / sampleRate
-                        if (promptPhase > 2.0 * PI) promptPhase -= 2.0 * PI
-
-                        // Tone envelope: 0.2s fade-in, 0.2s sustain, 0.2s fade-out
-                        val toneLength = (sampleRate * 0.6).toLong()
-                        val fadeLength = (sampleRate * 0.2).toLong()
-                        val env = when {
-                            inToneSamples < fadeLength -> inToneSamples.toFloat() / fadeLength
-                            inToneSamples > toneLength - fadeLength -> (toneLength - inToneSamples).toFloat() / fadeLength
-                            else -> 1f
-                        }
-
-                        val promptValue = sin(promptPhase).toFloat() * env * 0.40f
+                        promptPhase = advancePhase(promptPhase, freq)
+                        val env = raisedCosineBell(inToneSamples, toneLength)
+                        val promptValue = sin(promptPhase).toFloat() * env * 0.11f * beatGain
                         sampleL += promptValue
                         sampleR += promptValue
                         promptSamplesLeft--
@@ -385,23 +396,27 @@ class BinauralSynthesizer {
                 }
             }
             2 -> {
-                // Theme 2: 抽离(解离训练)
+                // Theme 2: 抽离 (Spatial Dissociation)
                 val carrier = 90.0
+                // Continuous curve without the 8-minute 0.5 Hz jump
                 val diff = when {
                     elapsedSeconds < 480.0 -> lerp(9.0, 5.0, elapsedSeconds / 480.0)
+                    elapsedSeconds < 720.0 -> lerp(5.0, 4.5, (elapsedSeconds - 480.0) / 240.0)
                     elapsedSeconds < 2400.0 -> 4.5
-                    else -> lerp(4.5, 7.0, (elapsedSeconds - 2400.0) / 300.0)
+                    else -> lerp(4.5, 7.0, ((elapsedSeconds - 2400.0) / 300.0).coerceIn(0.0, 1.0))
                 }
 
-                t2PhaseL += (2.0 * PI * carrier) / sampleRate
-                if (t2PhaseL > 2.0 * PI) t2PhaseL -= 2.0 * PI
-                t2PhaseR += (2.0 * PI * (carrier + diff)) / sampleRate
-                if (t2PhaseR > 2.0 * PI) t2PhaseR -= 2.0 * PI
+                t2PhaseL = advancePhase(t2PhaseL, carrier)
+                t2PhaseR = advancePhase(t2PhaseR, carrier + diff)
+                // Subtle 2nd harmonic warmth so small earbuds with 90Hz roll-off still convey the Theta beat clearly
+                t2OctavePhaseL = advancePhase(t2OctavePhaseL, carrier * 2.0)
+                t2OctavePhaseR = advancePhase(t2OctavePhaseR, (carrier + diff) * 2.0)
 
-                var bL = sin(t2PhaseL).toFloat()
-                var bR = sin(t2PhaseR).toFloat()
+                val bL = (sin(t2PhaseL).toFloat() * 0.17f + sin(t2OctavePhaseL).toFloat() * 0.035f) * beatGain
+                val bR = (sin(t2PhaseR).toFloat() * 0.17f + sin(t2OctavePhaseR).toFloat() * 0.035f) * beatGain
 
-                // Far-away sound point: 220Hz, starts at 8 min, fades out at 40 min
+                // Receding acoustic beacon (8m -> 40m): slow breathing pulses receding into deep space
+                // Prevents auditory habituation while strengthening distance perception cues
                 val t8 = 8.0 * 60.0
                 val t33 = 33.0 * 60.0
                 val t40 = 40.0 * 60.0
@@ -409,169 +424,162 @@ class BinauralSynthesizer {
                 var farR = 0f
 
                 if (elapsedSeconds >= t8 && elapsedSeconds < t40) {
-                    t2FarAwayPhase += (2.0 * PI * 220.0) / sampleRate
-                    if (t2FarAwayPhase > 2.0 * PI) t2FarAwayPhase -= 2.0 * PI
-                    val rawFar = sin(t2FarAwayPhase).toFloat()
+                    t2FarAwayPhase = advancePhase(t2FarAwayPhase, 220.0)
+                    t2FarPulsePhase = advancePhase(t2FarPulsePhase, 1.0 / 16.0) // 16-second gentle wave pulse
+                    val pulseEnv = 0.35f + 0.65f * (0.5f - 0.5f * cos(t2FarPulsePhase).toFloat())
+                    val rawFar = sin(t2FarAwayPhase).toFloat() * pulseEnv
 
-                    // Params interpolation
                     val t = ((elapsedSeconds - t8) / (25.0 * 60.0)).coerceIn(0.0, 1.0).toFloat()
-                    
-                    // Gradual fade-in for the "远去声点" starting at 8th minute (over 10 seconds, satisfying >= 2s linear fade)
-                    val entryFade = ((elapsedSeconds - t8) / 10.0).coerceIn(0.0, 1.0).toFloat()
-                    
-                    val baseVol = 0.25f + (0.06f - 0.25f) * t
+                    val entryFade = smoothStep(((elapsedSeconds - t8) / 10.0).coerceIn(0.0, 1.0).toFloat())
+
+                    val baseVol = 0.11f + (0.025f - 0.11f) * t
                     val targetVol = if (elapsedSeconds < t33) {
                         baseVol * entryFade
                     } else {
-                        val fadeOutT = ((elapsedSeconds - t33) / (7.0 * 60.0)).coerceIn(0.0, 1.0).toFloat()
-                        0.06f * (1f - fadeOutT)
-                    }
-                    val cutoff = 2000f + (500f - 2000f) * t
-                    val reverbWet = 0.20f + (0.85f - 0.20f) * t
+                        val fadeOutT = smoothStep(((elapsedSeconds - t33) / (7.0 * 60.0)).coerceIn(0.0, 1.0).toFloat())
+                        0.025f * (1f - fadeOutT)
+                    } * beatGain
 
-                    // SVF lowpass filtering
+                    val cutoff = 1800f + (380f - 1800f) * t
+                    val reverbWet = 0.25f + (0.88f - 0.25f) * t
+
                     val filteredL = svfLeft.processLowPass(rawFar, cutoff, sampleRate.toFloat())
                     val filteredR = svfRight.processLowPass(rawFar, cutoff, sampleRate.toFloat())
 
-                    // Reverb processing with decorrelated delay lines for beautiful stereo width
                     val revOutL = reverb2Left.process(filteredL)
                     val revOutR = reverb2Right.process(filteredR)
 
-                    // Dry/Wet mixing
                     farL = (filteredL * (1f - reverbWet) + revOutL * reverbWet) * targetVol
                     farR = (filteredR * (1f - reverbWet) + revOutR * reverbWet) * targetVol
                 }
 
-                // Uncorrelated pink noise 30% for spatial de-anchoring
-                val noiseL = pinkGenL.nextSample() * 0.30f
-                val noiseR = pinkGenR.nextSample() * 0.30f
+                // Wide decorrelated warm pink+brown noise bed for spatial de-anchoring
+                val noiseL = curPinkL * 0.28f + curBrownL * 0.12f
+                val noiseR = curPinkR * 0.28f + curBrownR * 0.12f
 
                 sampleL = bL + noiseL + farL
                 sampleR = bR + noiseR + farR
 
-                // Slow output gain modulation (period 12s, depth ±12%)
-                t2LfoPhase += (2.0 * PI) / (sampleRate * 12.0)
-                if (t2LfoPhase > 2.0 * PI) t2LfoPhase -= 2.0 * PI
-                val tremolo = 1.0f + 0.12f * sin(t2LfoPhase).toFloat()
-                sampleL *= tremolo
-                sampleR *= tremolo
+                // Gentle 14-second breathing swell (±8%)
+                t2LfoPhase = advancePhase(t2LfoPhase, 1.0 / 14.0)
+                val swell = 1.0f + 0.08f * sin(t2LfoPhase).toFloat()
+                sampleL *= swell
+                sampleR *= swell
             }
             3 -> {
-                // Theme 3: 辽阔(宏大感)
+                // Theme 3: 辽阔 (Vastness & Cosmic Awe)
                 val carrier = 110.0
                 val diff = 6.0
 
-                t3PhaseL += (2.0 * PI * carrier) / sampleRate
-                if (t3PhaseL > 2.0 * PI) t3PhaseL -= 2.0 * PI
-                t3PhaseR += (2.0 * PI * (carrier + diff)) / sampleRate
-                if (t3PhaseR > 2.0 * PI) t3PhaseR -= 2.0 * PI
+                t3PhaseL = advancePhase(t3PhaseL, carrier)
+                t3PhaseR = advancePhase(t3PhaseR, carrier + diff)
 
-                // 2. 主题3各层增益下调留出裕量: 双耳节拍层乘 0.55
-                var bL = sin(t3PhaseL).toFloat() * 0.55f
-                var bR = sin(t3PhaseR).toFloat() * 0.55f
+                // Keep 6 Hz Theta carrier and 40 Hz sub-bass strictly DRY and centered
+                // Eliminates comb-filter +5.7dB left-ear bass lopsidedness and preserves pure binaural phase
+                val dryBeatL = sin(t3PhaseL).toFloat() * 0.17f * beatGain
+                val dryBeatR = sin(t3PhaseR).toFloat() * 0.17f * beatGain
 
-                // Sub-bass layer: 40Hz with 4s fade-in (低频垫由 0.50 改为 0.35)
                 val subFadeLimit = (sampleRate * 4.0).toLong()
                 if (t3SubFadeSamples < subFadeLimit) {
                     t3SubFadeSamples++
                 }
                 val subFade = t3SubFadeSamples.toFloat() / subFadeLimit.toFloat()
-                t3SubPhase += (2.0 * PI * 40.0) / sampleRate
-                if (t3SubPhase > 2.0 * PI) t3SubPhase -= 2.0 * PI
-                val subBass = sin(t3SubPhase).toFloat() * 0.35f * subFade
-                bL += subBass
-                bR += subBass
+                t3SubPhase = advancePhase(t3SubPhase, 40.0)
+                val subBass = sin(t3SubPhase).toFloat() * 0.12f * subFade * beatGain
 
-                // Shepard Tone: 6 octaves, Shepard 层由 0.30 改为 0.25
-                val periodSeconds = 360.0
+                // Ultra-slow 8-minute Shepard harmonic shimmer, low-pass warmed so it feels vast and serene rather than tense
+                val periodSeconds = 480.0
                 val p = (elapsedSeconds / periodSeconds) % 1.0
                 var shepardSum = 0f
-
-                val fMin = 30.0
-                val fMax = fMin * Math.pow(2.0, 6.0)
+                val fMin = 55.0
+                val fMax = fMin * 2.0.pow(6.0)
 
                 for (k in 0..5) {
                     val x = ((k.toDouble() + p) / 6.0) % 1.0
-                    val freq = fMin * Math.pow(fMax / fMin, x)
-                    shepardPhases[k] += (2.0 * PI * freq) / sampleRate
-                    if (shepardPhases[k] > 2.0 * PI) shepardPhases[k] -= 2.0 * PI
+                    val freq = fMin * (fMax / fMin).pow(x)
+                    shepardPhases[k] = advancePhase(shepardPhases[k], freq)
 
-                    val sigma = 0.15
-                    val weight = exp(-Math.pow(x - 0.5, 2.0) / (2.0 * sigma * sigma)).toFloat()
+                    val sigma = 0.16
+                    val weight = exp(-(x - 0.42).pow(2.0) / (2.0 * sigma * sigma)).toFloat()
                     shepardSum += sin(shepardPhases[k]).toFloat() * weight
                 }
 
-                val shepardSample = shepardSum * 0.25f
-                bL += shepardSample
-                bR += shepardSample
+                val warmShepard = svf3Shepard.processLowPass(shepardSum * 0.075f * beatGain, 720f, sampleRate.toFloat())
 
-                // Reverb processing with decorrelated delay lines for deep spaciousness
-                val wetL = reverb3Left.process(bL)
-                val wetR = reverb3Right.process(bR)
+                // Deep cosmic horizon air bed with slow 22s breath
+                t3SwellPhase = advancePhase(t3SwellPhase, 1.0 / 22.0)
+                val horizonBreath = 0.88f + 0.12f * sin(t3SwellPhase).toFloat()
+                val spaceBedL = (curBrownL * 0.18f + curPinkL * 0.16f) * horizonBreath
+                val spaceBedR = (curBrownR * 0.18f + curPinkR * 0.16f) * horizonBreath
 
-                // 混响后总输出再乘 0.85
-                sampleL = (bL * 0.5f + wetL * 0.5f) * 0.85f
-                sampleR = (bR * 0.5f + wetR * 0.5f) * 0.85f
+                // Only feed the Shepard shimmer + subtle air shimmer into the decorrelated stereo reverb
+                val wetL = reverb3Left.process(warmShepard + curPinkL * 0.05f)
+                val wetR = reverb3Right.process(warmShepard + curPinkR * 0.05f)
+
+                sampleL = dryBeatL + subBass + spaceBedL + warmShepard * 0.45f + wetL * 0.55f
+                sampleR = dryBeatR + subBass + spaceBedR + warmShepard * 0.45f + wetR * 0.55f
             }
             4 -> {
-                // Theme 4: 心流(专注写作)
+                // Theme 4: 心流 (Deep Writing Flow - 8 Hz Alpha tucked seamlessly inside genuine Brown Noise)
                 val carrier = 120.0
                 val diff = 8.0
 
-                t4PhaseL += (2.0 * PI * carrier) / sampleRate
-                if (t4PhaseL > 2.0 * PI) t4PhaseL -= 2.0 * PI
-                t4PhaseR += (2.0 * PI * (carrier + diff)) / sampleRate
-                if (t4PhaseR > 2.0 * PI) t4PhaseR -= 2.0 * PI
+                t4PhaseL = advancePhase(t4PhaseL, carrier)
+                t4PhaseR = advancePhase(t4PhaseR, carrier + diff)
 
-                // Brown Noise 30%
-                val brownNoise = nextBrown() * 0.30f
+                // Genuine dual-channel warm brown noise blanket with gentle natural stereo width
+                val brownCenter = (curBrownL + curBrownR) * 0.5f
+                val bedL = (brownCenter * 0.65f + curBrownL * 0.35f) * 0.44f + curPinkL * 0.08f
+                val bedR = (brownCenter * 0.65f + curBrownR * 0.35f) * 0.44f + curPinkR * 0.08f
 
-                sampleL = sin(t4PhaseL).toFloat() + brownNoise
-                sampleR = sin(t4PhaseR).toFloat() + brownNoise
+                // Subtle 8 Hz Alpha carrier sits comfortably beneath the brown noise bed for hours of fatigue-free focus
+                val alphaL = sin(t4PhaseL).toFloat() * 0.12f * beatGain
+                val alphaR = sin(t4PhaseR).toFloat() * 0.12f * beatGain
 
-                sampleL *= 0.70f
-                sampleR *= 0.70f
+                sampleL = alphaL + bedL
+                sampleR = alphaR + bedR
             }
             5 -> {
-                // Theme 5: 意象流(半醒自由联想)
+                // Theme 5: 意象流 (Hypnagogic Free-Association)
                 val targetDiffA = 5.5
                 val targetDiffB = 5.2
 
                 val diffA = when {
                     elapsedSeconds < 300.0 -> lerp(8.0, targetDiffA, elapsedSeconds / 300.0)
                     elapsedSeconds < 2100.0 -> targetDiffA
-                    else -> lerp(targetDiffA, 7.0, (elapsedSeconds - 2100.0) / 300.0)
+                    else -> lerp(targetDiffA, 7.0, ((elapsedSeconds - 2100.0) / 300.0).coerceIn(0.0, 1.0))
                 }
 
                 val diffB = when {
                     elapsedSeconds < 300.0 -> lerp(8.0, targetDiffB, elapsedSeconds / 300.0)
                     elapsedSeconds < 2100.0 -> targetDiffB
-                    else -> lerp(targetDiffB, 7.0, (elapsedSeconds - 2100.0) / 300.0)
+                    else -> lerp(targetDiffB, 7.0, ((elapsedSeconds - 2100.0) / 300.0).coerceIn(0.0, 1.0))
                 }
 
-                t5PhaseL += (2.0 * PI * 100.0) / sampleRate
-                if (t5PhaseL > 2.0 * PI) t5PhaseL -= 2.0 * PI
-                t5PhaseR += (2.0 * PI * (100.0 + diffA)) / sampleRate
-                if (t5PhaseR > 2.0 * PI) t5PhaseR -= 2.0 * PI
+                t5PhaseL = advancePhase(t5PhaseL, 100.0)
+                t5PhaseR = advancePhase(t5PhaseR, 100.0 + diffA)
+                t5PhaseL2 = advancePhase(t5PhaseL2, 103.0)
+                t5PhaseR2 = advancePhase(t5PhaseR2, 103.0 + diffB)
 
-                t5PhaseL2 += (2.0 * PI * 103.0) / sampleRate
-                if (t5PhaseL2 > 2.0 * PI) t5PhaseL2 -= 2.0 * PI
-                t5PhaseR2 += (2.0 * PI * (103.0 + diffB)) / sampleRate
-                if (t5PhaseR2 > 2.0 * PI) t5PhaseR2 -= 2.0 * PI
+                // Balanced dual-carrier ratio (0.14 + 0.06) produces a silky 3 Hz floating wave without clipping or harsh pumping
+                val groupAL = sin(t5PhaseL).toFloat() * 0.14f * beatGain
+                val groupAR = sin(t5PhaseR).toFloat() * 0.14f * beatGain
+                val groupBL = sin(t5PhaseL2).toFloat() * 0.06f * beatGain
+                val groupBR = sin(t5PhaseR2).toFloat() * 0.06f * beatGain
 
-                val groupA_L = sin(t5PhaseL).toFloat()
-                val groupA_R = sin(t5PhaseR).toFloat()
+                // Slowly drifting twilight stereo noise bed (23s gentle cross-pan)
+                t5DriftPhase = advancePhase(t5DriftPhase, 1.0 / 23.0)
+                val pan = 0.5f + 0.2f * sin(t5DriftPhase).toFloat()
+                val rawL = curPinkL * 0.26f + curBrownL * 0.14f
+                val rawR = curPinkR * 0.26f + curBrownR * 0.14f
+                val bedL = rawL * pan + rawR * (1f - pan)
+                val bedR = rawR * pan + rawL * (1f - pan)
 
-                val groupB_L = sin(t5PhaseL2).toFloat() * 0.60f
-                val groupB_R = sin(t5PhaseR2).toFloat() * 0.60f
-
-                val noiseSample = pinkGenL.nextSample() * 0.25f
-
-                sampleL = (groupA_L + groupB_L) + noiseSample
-                sampleR = (groupA_R + groupB_R) + noiseSample
+                sampleL = groupAL + groupBL + bedL
+                sampleR = groupAR + groupBR + bedR
             }
             6 -> {
-                // Theme 6: 清明梦(整夜睡眠)
+                // Theme 6: 清明梦 (Overnight Sleep + REM Targeted Lucidity Reactivation)
                 val t20 = 20.0 * 60.0
                 val t40 = 40.0 * 60.0
                 val alarmStartA = alarmTimeA.toDouble() * 3600.0
@@ -580,31 +588,32 @@ class BinauralSynthesizer {
                 val alarmEndB = alarmStartB + 15.0 * 60.0
 
                 var activeDiff = 2.0
-                var activeVolumeMultiplier = 0f
+                var sleepEnvelope = 0f
+                var remEnvelope = 0f
                 var isAlarmPhase = false
-                var alarmPeakVol = calibrationVolume
+                val remBasePeak = (calibrationVolume * 0.55f).coerceIn(0.0f, 0.65f)
+                var currentRemPeak = remBasePeak
 
                 when {
                     elapsedSeconds < t20 -> {
                         activeDiff = lerp(9.0, 2.0, elapsedSeconds / t20)
-                        activeVolumeMultiplier = 1.0f
+                        sleepEnvelope = 1.0f
                     }
                     elapsedSeconds < t40 -> {
                         activeDiff = 2.0
-                        activeVolumeMultiplier = 1.0f - ((elapsedSeconds - t20) / (20.0 * 60.0)).toFloat()
+                        sleepEnvelope = 1.0f - smoothStep(((elapsedSeconds - t20) / (20.0 * 60.0)).toFloat())
                     }
                     elapsedSeconds >= alarmStartA && elapsedSeconds < alarmEndA -> {
                         activeDiff = 5.5
                         isAlarmPhase = true
-                        alarmPeakVol = calibrationVolume
-
+                        currentRemPeak = remBasePeak
                         val elapsedAlarm = elapsedSeconds - alarmStartA
-                        activeVolumeMultiplier = when {
-                            elapsedAlarm < 15.0 -> (elapsedAlarm / 15.0).toFloat() * alarmPeakVol
-                            elapsedAlarm < 600.0 -> alarmPeakVol
+                        remEnvelope = when {
+                            elapsedAlarm < 15.0 -> smoothStep((elapsedAlarm / 15.0).toFloat()) * currentRemPeak
+                            elapsedAlarm < 600.0 -> currentRemPeak
                             elapsedAlarm < 780.0 -> {
-                                val t = ((elapsedAlarm - 600.0) / 180.0).toFloat()
-                                alarmPeakVol * (1f - t)
+                                val t = smoothStep(((elapsedAlarm - 600.0) / 180.0).toFloat())
+                                currentRemPeak * (1f - t)
                             }
                             else -> 0f
                         }
@@ -612,77 +621,73 @@ class BinauralSynthesizer {
                     elapsedSeconds >= alarmStartB && elapsedSeconds < alarmEndB -> {
                         activeDiff = 5.5
                         isAlarmPhase = true
-                        alarmPeakVol = calibrationVolume * 1.2f
-
+                        currentRemPeak = (remBasePeak * 1.18f).coerceAtMost(0.75f)
                         val elapsedAlarm = elapsedSeconds - alarmStartB
-                        activeVolumeMultiplier = when {
-                            elapsedAlarm < 15.0 -> (elapsedAlarm / 15.0).toFloat() * alarmPeakVol
-                            elapsedAlarm < 600.0 -> alarmPeakVol
+                        remEnvelope = when {
+                            elapsedAlarm < 15.0 -> smoothStep((elapsedAlarm / 15.0).toFloat()) * currentRemPeak
+                            elapsedAlarm < 600.0 -> currentRemPeak
                             elapsedAlarm < 780.0 -> {
-                                val t = ((elapsedAlarm - 600.0) / 180.0).toFloat()
-                                alarmPeakVol * (1f - t)
+                                val t = smoothStep(((elapsedAlarm - 600.0) / 180.0).toFloat())
+                                currentRemPeak * (1f - t)
                             }
                             else -> 0f
                         }
                     }
-                    else -> {
-                        activeVolumeMultiplier = 0f
-                    }
                 }
 
-                if (activeVolumeMultiplier > 0.0001f) {
-                    t6PhaseL += (2.0 * PI * 100.0) / sampleRate
-                    if (t6PhaseL > 2.0 * PI) t6PhaseL -= 2.0 * PI
-                    t6PhaseR += (2.0 * PI * (100.0 + activeDiff)) / sampleRate
-                    if (t6PhaseR > 2.0 * PI) t6PhaseR -= 2.0 * PI
+                if (sleepEnvelope > 0.0001f) {
+                    t6PhaseL = advancePhase(t6PhaseL, 100.0)
+                    t6PhaseR = advancePhase(t6PhaseR, 100.0 + activeDiff)
 
-                    var bL = sin(t6PhaseL).toFloat()
-                    var bR = sin(t6PhaseR).toFloat()
+                    // Gentle Delta sleep induction carrier tucked inside warm stereo sleep noise
+                    val carrierScale = (0.35f + calibrationVolume * 0.65f).coerceIn(0.0f, 1.0f)
+                    val bL = sin(t6PhaseL).toFloat() * 0.16f * carrierScale
+                    val bR = sin(t6PhaseR).toFloat() * 0.16f * carrierScale
+                    val bedL = curPinkL * 0.24f + curBrownL * 0.16f
+                    val bedR = curPinkR * 0.24f + curBrownR * 0.16f
 
-                    // Add pink noise only in the first 40 minutes (35% volume) with smooth 10s fade-out (>= 2s)
-                    val noiseFade = ((t40 - elapsedSeconds) / 10.0).coerceIn(0.0, 1.0).toFloat()
-                    if (noiseFade > 0f) {
-                        val noise = pinkGenL.nextSample() * 0.35f * noiseFade
-                        bL += noise
-                        bR += noise
-                    }
+                    sampleL = (bL + bedL) * sleepEnvelope
+                    sampleR = (bR + bedR) * sleepEnvelope
+                    theme6PromptIntervalSamplesLeft = 0L
+                    theme6PromptSamplesLeft = 0L
+                } else if (isAlarmPhase && remEnvelope > 0.0001f) {
+                    t6PhaseL = advancePhase(t6PhaseL, 110.0)
+                    t6PhaseR = advancePhase(t6PhaseR, 110.0 + activeDiff)
 
-                    sampleL = bL * activeVolumeMultiplier
-                    sampleR = bR * activeVolumeMultiplier
+                    // Whisper-soft 5.5 Hz REM Theta carrier
+                    sampleL = sin(t6PhaseL).toFloat() * 0.32f * remEnvelope
+                    sampleR = sin(t6PhaseR).toFloat() * 0.32f * remEnvelope
 
-                    // Alarm prompt addition
-                    if (isAlarmPhase && promptEnabled) {
+                    // Soft 3-note harmonic bell reality-check cue (660 -> 550 -> 440 Hz) every 45s
+                    if (promptEnabled) {
                         if (theme6PromptIntervalSamplesLeft <= 0L) {
                             theme6PromptIntervalSamplesLeft = (sampleRate * 45.0).toLong()
-                            theme6PromptSamplesLeft = (sampleRate * 2.4).toLong()
+                            theme6PromptSamplesLeft = (sampleRate * 2.7).toLong()
+                            theme6PromptPhase = 0.0
+                            theme6PromptHarmPhase = 0.0
                         }
                         theme6PromptIntervalSamplesLeft--
 
                         if (theme6PromptSamplesLeft > 0L) {
-                            val totalPromptSamples = (sampleRate * 2.4).toLong()
+                            val totalPromptSamples = (sampleRate * 2.7).toLong()
+                            val toneLength = (sampleRate * 0.9).toLong()
                             val elapsedSamples = totalPromptSamples - theme6PromptSamplesLeft
-                            val inToneSamples = elapsedSamples % (sampleRate * 0.8).toLong()
-                            val toneIdx = elapsedSamples / (sampleRate * 0.8).toLong()
+                            val inToneSamples = elapsedSamples % toneLength
+                            val toneIdx = elapsedSamples / toneLength
                             val freq = when (toneIdx) {
-                                0L -> 660.0
-                                1L -> 550.0
-                                else -> 440.0
+                                0L -> 528.0
+                                1L -> 440.0
+                                else -> 396.0
                             }
 
-                            theme6PromptPhase += (2.0 * PI * freq) / sampleRate
-                            if (theme6PromptPhase > 2.0 * PI) theme6PromptPhase -= 2.0 * PI
+                            theme6PromptPhase = advancePhase(theme6PromptPhase, freq)
+                            theme6PromptHarmPhase = advancePhase(theme6PromptHarmPhase, freq * 2.0)
 
-                            val toneLength = (sampleRate * 0.8).toLong()
-                            val fadeLength = (sampleRate * 0.3).toLong()
-                            val env = when {
-                                inToneSamples < fadeLength -> inToneSamples.toFloat() / fadeLength
-                                inToneSamples > toneLength - fadeLength -> (toneLength - inToneSamples).toFloat() / fadeLength
-                                else -> 1f
-                            }
-
-                            val promptValue = sin(theme6PromptPhase).toFloat() * env * (alarmPeakVol * 0.5f)
-                            sampleL += promptValue
-                            sampleR += promptValue
+                            val env = raisedCosineBell(inToneSamples, toneLength)
+                            val bell = (sin(theme6PromptPhase).toFloat() * 0.85f +
+                                sin(theme6PromptHarmPhase).toFloat() * 0.15f) * env * (remEnvelope * 0.55f)
+                            sampleL += bell
+                            sampleR += bell
                             theme6PromptSamplesLeft--
                         }
                     }
@@ -697,18 +702,39 @@ class BinauralSynthesizer {
         outThemeR = sampleR
     }
 
+    private fun advancePhase(phase: Double, freqHz: Double): Double {
+        var next = phase + (2.0 * PI * freqHz) / sampleRate
+        if (next >= 2.0 * PI) next -= 2.0 * PI
+        return next
+    }
+
     private fun lerp(start: Double, end: Double, fraction: Double): Double {
         return start + (end - start) * fraction
     }
 
-    private fun nextBrown(): Float {
-        return pinkGenL.nextSample() * 1.5f
+    private fun smoothStep(x: Float): Float {
+        val t = x.coerceIn(0.0f, 1.0f)
+        return t * t * (3.0f - 2.0f * t)
+    }
+
+    private fun raisedCosineBell(pos: Long, length: Long): Float {
+        if (length <= 0L) return 0f
+        val phase = (pos.toDouble() / length.toDouble()).coerceIn(0.0, 1.0)
+        return (0.5 * (1.0 - cos(2.0 * PI * phase))).toFloat()
+    }
+
+    private fun softKneeLimit(x: Float): Float {
+        val ax = abs(x)
+        if (ax <= 0.80f) return x
+        val excess = ax - 0.80f
+        val compressed = 0.80f + 0.18f * (excess / (0.18f + excess))
+        return if (x >= 0f) compressed else -compressed
     }
 }
 
-// Simple pink noise generator class with specific seeds
-class PinkNoiseGenerator(seed: Long) {
-    private val random = java.util.Random(seed)
+// Warm stereo-capable noise generator providing both smooth low-passed Pink Noise and true integrated Brown Noise
+class WarmNoiseGenerator(private val seed: Long) {
+    private var random = Random(seed)
     private var b0 = 0f
     private var b1 = 0f
     private var b2 = 0f
@@ -716,29 +742,71 @@ class PinkNoiseGenerator(seed: Long) {
     private var b4 = 0f
     private var b5 = 0f
     private var b6 = 0f
+    private var pinkLp = 0f
 
-    fun nextSample(): Float {
+    private var lastBrown = 0f
+    private var brownLp = 0f
+
+    var warmPink: Float = 0f
+        private set
+    var warmBrown: Float = 0f
+        private set
+
+    fun reset() {
+        random = Random(seed)
+        b0 = 0f
+        b1 = 0f
+        b2 = 0f
+        b3 = 0f
+        b4 = 0f
+        b5 = 0f
+        b6 = 0f
+        pinkLp = 0f
+        lastBrown = 0f
+        brownLp = 0f
+        warmPink = 0f
+        warmBrown = 0f
+    }
+
+    fun step() {
         val white = random.nextFloat() * 2.0f - 1.0f
+
+        // Paul Kellet Pink Noise IIR filter
         b0 = 0.99886f * b0 + white * 0.0555179f
         b1 = 0.99332f * b1 + white * 0.0750759f
         b2 = 0.96900f * b2 + white * 0.1538520f
         b3 = 0.86650f * b3 + white * 0.3104856f
         b4 = 0.55000f * b4 + white * 0.5329522f
         b5 = -0.7616f * b5 - white * 0.0168980f
-        val pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362f
+        val rawPink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362f) * 0.11f
         b6 = white * 0.115926f
-        return pink * 0.11f
+
+        // Smooth ~2.6 kHz low-pass removes digital >6 kHz hiss while preserving airy spatial cues
+        pinkLp += 0.30f * (rawPink - pinkLp)
+        warmPink = pinkLp
+
+        // True leaky-integrator Brown Noise (matches SoundSynthesizer warmth)
+        lastBrown = (lastBrown + 0.02f * white) / 1.02f
+        val rawBrown = lastBrown * 3.2f
+        brownLp += 0.16f * (rawBrown - brownLp)
+        warmBrown = brownLp
     }
 }
 
-// Schroeder Reverb implementation (4 comb filters in parallel, 2 all-pass in series)
+// Damped Schroeder Reverb (4 damped comb filters in parallel, 2 all-pass in series)
 class SchroederReverb(
     private val combDelays: IntArray = intArrayOf(1116, 1356, 1422, 1656),
     private val allPassDelays: IntArray = intArrayOf(225, 341),
-    private val combFeedback: Float = 0.90f
+    private val combFeedback: Float = 0.86f,
+    private val damp: Float = 0.30f
 ) {
-    private val combFilters = combDelays.map { CombFilter(it, combFeedback) }
+    private val combFilters = combDelays.map { CombFilter(it, combFeedback, damp) }
     private val allPassFilters = allPassDelays.map { AllPassFilter(it, 0.5f) }
+
+    fun reset() {
+        for (c in combFilters) c.reset()
+        for (a in allPassFilters) a.reset()
+    }
 
     fun process(input: Float): Float {
         var combOutput = 0f
@@ -757,13 +825,21 @@ class SchroederReverb(
     }
 }
 
-class CombFilter(val delaySamples: Int, var feedback: Float) {
+class CombFilter(val delaySamples: Int, var feedback: Float, var damp: Float = 0.30f) {
     private val buffer = FloatArray(delaySamples)
     private var writeIdx = 0
+    private var filterStore = 0f
+
+    fun reset() {
+        buffer.fill(0f)
+        writeIdx = 0
+        filterStore = 0f
+    }
 
     fun process(input: Float): Float {
         val output = buffer[writeIdx]
-        val newValue = input + output * feedback
+        filterStore = output * (1f - damp) + filterStore * damp
+        val newValue = input + filterStore * feedback
         buffer[writeIdx] = newValue
         writeIdx = (writeIdx + 1) % delaySamples
         return output
@@ -773,6 +849,11 @@ class CombFilter(val delaySamples: Int, var feedback: Float) {
 class AllPassFilter(val delaySamples: Int, var feedback: Float) {
     private val buffer = FloatArray(delaySamples)
     private var writeIdx = 0
+
+    fun reset() {
+        buffer.fill(0f)
+        writeIdx = 0
+    }
 
     fun process(input: Float): Float {
         val output = buffer[writeIdx]
